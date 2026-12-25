@@ -31,8 +31,7 @@ Configure these under **Settings → Secrets and variables → Actions → Repos
 | `APP_STORE_CONNECT_API_KEY_KEY_ID` | `ios-testflight`, `ios-submit-prod` | App Store Connect API Key ID (10-character key ID). |
 | `APP_STORE_CONNECT_API_KEY_ISSUER_ID` | `ios-testflight`, `ios-submit-prod` | App Store Connect API Issuer ID (UUID). |
 | `APP_STORE_CONNECT_API_KEY_KEY` | `ios-testflight`, `ios-submit-prod` | Base64-encoded contents of the `.p8` App Store Connect API private key file (`is_key_content_base64: true`). |
-| `MATCH_GIT_URL` | `ios-testflight` | Git repository URL storing encrypted Fastlane Match certificates and provisioning profiles. |
-| `MATCH_GIT_BASIC_AUTHORIZATION` | `ios-testflight` | Base64-encoded `username:personal_access_token` for accessing `MATCH_GIT_URL`. |
+| `MATCH_GIT_BASIC_AUTHORIZATION` | `ios-testflight` | Base64-encoded `username:personal_access_token` for accessing `https://github.com/fethij/ios-certificates.git` (configured in `fastlane/Matchfile`). |
 | `MATCH_PASSWORD` | `ios-testflight` | Passphrase used by Fastlane Match to decrypt certificates/profiles. (If blank locally, `fastlane ios build` falls back to an unsigned build.) |
 | `MATCH_GIT_BRANCH` *(optional)* | `ios-testflight` | Branch name in the Match repository (defaults to Match's default `master`/`main`). |
 | `APPLE_TEAM_ID` *(optional)* | `ios-testflight` | Apple Developer Team ID (defaults to `X8922P27A9`). |
