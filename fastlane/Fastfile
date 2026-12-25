@@ -91,6 +91,7 @@ platform :ios do
 
   desc "Sync iOS certificates and provisioning profiles via match"
   lane :certs do |options|
+    ENV.delete('MATCH_GIT_URL') if env_nil_or_blank('MATCH_GIT_URL')
     ENV.delete('MATCH_GIT_BRANCH') if env_nil_or_blank('MATCH_GIT_BRANCH')
     ENV.delete('MATCH_GIT_BASIC_AUTHORIZATION') if env_nil_or_blank('MATCH_GIT_BASIC_AUTHORIZATION')
 

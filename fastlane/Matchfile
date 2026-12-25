@@ -1,4 +1,4 @@
-git_url("https://github.com/fethij/ios-certificates.git")
+git_url(ENV["MATCH_GIT_URL"].to_s.strip.empty? ? "https://github.com/fethij/ios-certificates.git" : ENV["MATCH_GIT_URL"])
 storage_mode("git")
 type("appstore")
 
