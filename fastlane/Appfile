@@ -1,0 +1,7 @@
+# Android
+json_key_file("release/play-account.json")
+package_name("com.tewelde.rijksmuseum")
+
+# iOS
+app_identifier("com.tewelde.rijksmuseum")
+team_id(ENV["APPLE_TEAM_ID"].to_s.strip.empty? ? "X8922P27A9" : ENV["APPLE_TEAM_ID"])

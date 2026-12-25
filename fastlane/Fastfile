@@ -1,0 +1,234 @@
+# Fastfile
+skip_docs
+
+platform :android do
+  desc "Deploy release APK (or AAB) to Firebase App Distribution"
+  lane :publish_firebase do
+    app_id = ENV['FIREBASE_APP_ID_ANDROID']
+    UI.user_error!("FIREBASE_APP_ID_ANDROID environment variable is required") if env_nil_or_blank('FIREBASE_APP_ID_ANDROID')
+
+    groups = env_nil_or_blank('FIREBASE_TESTER_GROUPS') ? "testers" : ENV['FIREBASE_TESTER_GROUPS']
+    artifact_type = env_nil_or_blank('FIREBASE_ANDROID_ARTIFACT_TYPE') ? "APK" : ENV['FIREBASE_ANDROID_ARTIFACT_TYPE'].upcase
+    artifact_path = if artifact_type == "AAB"
+                      "androidApp/build/outputs/bundle/release/androidApp-release.aab"
+                    else
+                      "androidApp/build/outputs/apk/release/androidApp-release.apk"
+                    end
+
+    params = {
+      app: app_id,
+      android_artifact_type: artifact_type,
+      android_artifact_path: artifact_path,
+      groups: groups
+    }
+
+    if !env_nil_or_blank('FIREBASE_SERVICE_ACCOUNT_FILE')
+      params[:service_credentials_file] = ENV['FIREBASE_SERVICE_ACCOUNT_FILE']
+    elsif File.exist?(File.expand_path("../release/firebase-app-distribution.json", __dir__))
+      params[:service_credentials_file] = "release/firebase-app-distribution.json"
+    end
+
+    release_notes = resolve_release_notes
+    if !release_notes.empty?
+      params[:release_notes] = release_notes
+    elsif !env_nil_or_blank('RIJKSMUSEUM_VERSION_NAME') && !env_nil_or_blank('RIJKSMUSEUM_BUILD_NUMBER')
+      params[:release_notes] = "Rijksmuseum v#{ENV['RIJKSMUSEUM_VERSION_NAME']} (#{ENV['RIJKSMUSEUM_BUILD_NUMBER']})"
+    end
+
+    firebase_app_distribution(params)
+  end
+
+  desc "Upload release AAB to Google Play (defaults to internal track, draft status)"
+  lane :publish_play do
+    mapping_path = "androidApp/build/outputs/mapping/release/mapping.txt"
+    params = {
+      package_name: "com.tewelde.rijksmuseum",
+      track: env_nil_or_blank('PLAY_TRACK') ? "internal" : ENV['PLAY_TRACK'],
+      release_status: env_nil_or_blank('PLAY_RELEASE_STATUS') ? "draft" : ENV['PLAY_RELEASE_STATUS'],
+      aab: "androidApp/build/outputs/bundle/release/androidApp-release.aab",
+      json_key: env_nil_or_blank('PLAY_JSON_KEY_FILE') ? "release/play-account.json" : ENV['PLAY_JSON_KEY_FILE'],
+      skip_upload_apk: true,
+      skip_upload_metadata: true,
+      skip_upload_images: true,
+      skip_upload_screenshots: true,
+      skip_upload_changelogs: true
+    }
+
+    if File.exist?(File.expand_path("../#{mapping_path}", __dir__))
+      params[:mapping] = mapping_path
+    end
+
+    upload_to_play_store(params)
+  end
+
+  desc "Promote a Google Play track (default: beta) to production"
+  lane :promote_prod do
+    upload_to_play_store(
+      package_name: "com.tewelde.rijksmuseum",
+      track: env_nil_or_blank('PLAY_PROMOTE_FROM_TRACK') ? "beta" : ENV['PLAY_PROMOTE_FROM_TRACK'],
+      track_promote_to: "production",
+      release_status: env_nil_or_blank('PLAY_RELEASE_STATUS') ? "completed" : ENV['PLAY_RELEASE_STATUS'],
+      json_key: env_nil_or_blank('PLAY_JSON_KEY_FILE') ? "release/play-account.json" : ENV['PLAY_JSON_KEY_FILE']
+    )
+  end
+end
+
+platform :ios do
+  ios_bundle_id = "com.tewelde.rijksmuseum"
+  ios_bundle_ids = [ios_bundle_id]
+
+  before_all do |_lane|
+    cleanup_ci_keychain if is_ci
+  end
+
+  after_all do |_lane|
+    cleanup_ci_keychain if is_ci
+  end
+
+  error do |_lane, _exception|
+    cleanup_ci_keychain if is_ci
+  end
+
+  desc "Sync iOS certificates and provisioning profiles via match"
+  lane :certs do |options|
+    api_key = app_store_connect_api_key(
+      is_key_content_base64: true,
+      in_house: false
+    )
+    match(
+      api_key: api_key,
+      type: options[:type] || "appstore",
+      app_identifier: options[:app_identifiers] || ios_bundle_ids,
+      readonly: is_ci
+    )
+  end
+
+  desc "Build and archive Heirloom iOS app (signed when MATCH_PASSWORD is set, unsigned fallback otherwise)"
+  lane :build do
+    setup_ci if is_ci
+    skip_certs = env_nil_or_blank('MATCH_PASSWORD')
+    certs(type: "appstore", app_identifiers: ios_bundle_ids) unless skip_certs
+
+    xcargs_parts = []
+    unless env_nil_or_blank('RIJKSMUSEUM_BUILD_NUMBER')
+      xcargs_parts << "CURRENT_PROJECT_VERSION=#{ENV['RIJKSMUSEUM_BUILD_NUMBER']}"
+    end
+    unless env_nil_or_blank('RIJKSMUSEUM_VERSION_NAME')
+      xcargs_parts << "MARKETING_VERSION=#{ENV['RIJKSMUSEUM_VERSION_NAME']}"
+    end
+
+    unless skip_certs
+      team_id = env_nil_or_blank('APPLE_TEAM_ID') ? "X8922P27A9" : ENV['APPLE_TEAM_ID']
+      xcargs_parts << "CODE_SIGN_STYLE=Manual"
+      xcargs_parts << "CODE_SIGN_IDENTITY=\"Apple Distribution\""
+      xcargs_parts << "PROVISIONING_PROFILE_SPECIFIER=\"match AppStore #{ios_bundle_id}\""
+      xcargs_parts << "DEVELOPMENT_TEAM=#{team_id}"
+    end
+
+    build_params = {
+      project: "iosApp/iosApp.xcodeproj",
+      scheme: "iosApp",
+      configuration: "Release",
+      export_method: "app-store",
+      output_directory: "build/ios",
+      output_name: "Heirloom.ipa",
+      buildlog_path: "build/fastlane-buildlog",
+      skip_package_ipa: skip_certs,
+      skip_codesigning: skip_certs
+    }
+
+    unless xcargs_parts.empty?
+      build_params[:xcargs] = xcargs_parts.join(" ")
+    end
+
+    unless skip_certs
+      build_params[:export_options] = {
+        signingStyle: "manual",
+        provisioningProfiles: {
+          ios_bundle_id => "match AppStore #{ios_bundle_id}"
+        }
+      }
+    end
+
+    build_app(build_params)
+  end
+
+  desc "Upload built IPA to TestFlight"
+  lane :publish_testflight do
+    api_key = app_store_connect_api_key(
+      is_key_content_base64: true,
+      in_house: false
+    )
+
+    release_notes = resolve_release_notes
+    distribute_external = ENV['TESTFLIGHT_DISTRIBUTE_EXTERNAL'].to_s.strip.downcase == 'true'
+
+    params = {
+      api_key: api_key,
+      app_identifier: ios_bundle_id,
+      ipa: lane_context[SharedValues::IPA_OUTPUT_PATH] || "build/ios/Heirloom.ipa",
+      skip_waiting_for_build_processing: !distribute_external,
+      distribute_external: distribute_external,
+      notify_external_testers: distribute_external
+    }
+
+    params[:changelog] = release_notes unless release_notes.empty?
+    if distribute_external && !env_nil_or_blank('TESTFLIGHT_GROUPS')
+      params[:groups] = ENV['TESTFLIGHT_GROUPS']
+    end
+
+    upload_to_testflight(params)
+  end
+
+  desc "Build, sign, and upload Heirloom to TestFlight in a single run"
+  lane :release_testflight do
+    build
+    publish_testflight
+  end
+
+  desc "Prepare App Store release metadata without auto-submitting or auto-releasing"
+  lane :submit_prod do
+    api_key = app_store_connect_api_key(
+      is_key_content_base64: true,
+      in_house: false
+    )
+
+    release_notes = resolve_release_notes
+
+    upload_to_app_store(
+      api_key: api_key,
+      app_identifier: ios_bundle_id,
+      submit_for_review: false,
+      automatic_release: false, # Manual release after Apple approval
+      force: true,
+      skip_screenshots: true,
+      submission_information: {
+        release_notes: {
+          'en-US' => release_notes.empty? ? "Bug fixes and improvements" : release_notes
+        }
+      }
+    )
+  end
+end
+
+def cleanup_ci_keychain(name = "fastlane_tmp_keychain")
+  if File.exist?(File.expand_path("~/Library/Keychains/#{name}-db"))
+    puts "CI keychain exists. Deleting it and restoring the default keychain"
+    delete_keychain(name: name)
+    sh("security default-keychain -s ~/Library/Keychains/login.keychain-db")
+  end
+end
+
+def env_nil_or_blank(name)
+  value = ENV[name]
+  value.nil? || value.strip.empty?
+end
+
+def resolve_release_notes
+  return ENV['RELEASE_NOTES'].strip unless env_nil_or_blank('RELEASE_NOTES')
+
+  notes_path = File.expand_path("../release_notes.txt", __dir__)
+  return File.read(notes_path).strip if File.exist?(notes_path)
+
+  ""
+end
