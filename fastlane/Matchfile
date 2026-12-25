@@ -1,0 +1,7 @@
+git_url(ENV["MATCH_GIT_URL"].to_s.strip.empty? ? "https://github.com/fethij/ios-certificates.git" : ENV["MATCH_GIT_URL"])
+storage_mode("git")
+type("appstore")
+
+app_identifier(["com.tewelde.rijksmuseum"])
+team_id(ENV["APPLE_TEAM_ID"].to_s.strip.empty? ? "X8922P27A9" : ENV["APPLE_TEAM_ID"])
+git_branch(ENV["MATCH_GIT_BRANCH"]) unless ENV["MATCH_GIT_BRANCH"].to_s.strip.empty?

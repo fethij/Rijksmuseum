@@ -1,0 +1,309 @@
+name: Release Mobile Apps
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      target:
+        description: 'Release target to run'
+        required: true
+        default: 'all'
+        type: choice
+        options:
+          - all
+          - android-firebase
+          - android-play
+          - android-promote-prod
+          - ios-testflight
+          - ios-submit-prod
+      play_track:
+        description: 'Google Play track (for android-play)'
+        required: false
+        default: 'internal'
+        type: choice
+        options:
+          - internal
+          - alpha
+          - beta
+          - production
+      play_release_status:
+        description: 'Google Play release status (for android-play / android-promote-prod)'
+        required: false
+        default: 'draft'
+        type: choice
+        options:
+          - draft
+          - completed
+          - halted
+          - inProgress
+      play_promote_from_track:
+        description: 'Source Google Play track to promote to production (for android-promote-prod)'
+        required: false
+        default: 'beta'
+        type: choice
+        options:
+          - internal
+          - alpha
+          - beta
+      release_notes:
+        description: 'Optional release notes for Firebase / TestFlight / App Store'
+        required: false
+        default: ''
+        type: string
+      version_name:
+        description: 'Optional version name override (e.g. 1.0.6) for iOS / Firebase release notes'
+        required: false
+        default: ''
+        type: string
+      build_number:
+        description: 'Optional build number override (e.g. 6) for iOS / Firebase release notes'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  android-firebase:
+    name: Android -> Firebase App Distribution
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'android-firebase'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5.0.0
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*') }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('**/build-logic/**/*.kt') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
+
+      - name: Materialize Android signing & Firebase secrets
+        env:
+          SECRETS_BASE64: ${{ secrets.SECRETS_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          FIREBASE_SERVICE_ACCOUNT_BASE64: ${{ secrets.FIREBASE_SERVICE_ACCOUNT_BASE64 }}
+        run: |
+          mkdir -p keystore release
+          printf '%s' "$SECRETS_BASE64" | base64 --decode > secrets.properties
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > keystore/rijksmuseum.jks
+          if [ -n "$FIREBASE_SERVICE_ACCOUNT_BASE64" ]; then
+            printf '%s' "$FIREBASE_SERVICE_ACCOUNT_BASE64" | base64 --decode > release/firebase-app-distribution.json
+          fi
+
+      - name: Build Android release APK
+        run: ./gradlew :androidApp:assembleRelease --no-configuration-cache
+
+      - name: Upload to Firebase App Distribution
+        env:
+          FIREBASE_APP_ID_ANDROID: ${{ secrets.FIREBASE_APP_ID_ANDROID }}
+          FIREBASE_TESTER_GROUPS: ${{ secrets.FIREBASE_TESTER_GROUPS }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          RIJKSMUSEUM_VERSION_NAME: ${{ inputs.version_name }}
+          RIJKSMUSEUM_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: bundle exec fastlane android publish_firebase
+
+      - name: Clean up temporary secrets
+        if: always()
+        run: rm -rf secrets.properties keystore/rijksmuseum.jks release/firebase-app-distribution.json
+
+  android-play:
+    name: Android -> Google Play
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'android-play'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5.0.0
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*') }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('**/build-logic/**/*.kt') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
+
+      - name: Materialize Android signing & Play Store secrets
+        env:
+          SECRETS_BASE64: ${{ secrets.SECRETS_BASE64 }}
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          PLAY_SERVICE_ACCOUNT_BASE64: ${{ secrets.PLAY_SERVICE_ACCOUNT_BASE64 }}
+        run: |
+          mkdir -p keystore release
+          printf '%s' "$SECRETS_BASE64" | base64 --decode > secrets.properties
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > keystore/rijksmuseum.jks
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_BASE64" | base64 --decode > release/play-account.json
+
+      - name: Build Android release AAB
+        run: ./gradlew :androidApp:bundleRelease --no-configuration-cache
+
+      - name: Upload to Google Play
+        env:
+          PLAY_TRACK: ${{ inputs.play_track || 'internal' }}
+          PLAY_RELEASE_STATUS: ${{ inputs.play_release_status || 'draft' }}
+        run: bundle exec fastlane android publish_play
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-release-bundle
+          retention-days: 14
+          path: |
+            androidApp/build/outputs/bundle/release/androidApp-release.aab
+            androidApp/build/outputs/mapping/release/mapping.txt
+
+      - name: Clean up temporary secrets
+        if: always()
+        run: rm -rf secrets.properties keystore/rijksmuseum.jks release/play-account.json
+
+  android-promote-prod:
+    name: Android -> Promote Google Play to Production
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'android-promote-prod'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5.0.0
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
+
+      - name: Materialize Play Store service account
+        env:
+          PLAY_SERVICE_ACCOUNT_BASE64: ${{ secrets.PLAY_SERVICE_ACCOUNT_BASE64 }}
+        run: |
+          mkdir -p release
+          printf '%s' "$PLAY_SERVICE_ACCOUNT_BASE64" | base64 --decode > release/play-account.json
+
+      - name: Promote track to production
+        env:
+          PLAY_PROMOTE_FROM_TRACK: ${{ inputs.play_promote_from_track || 'beta' }}
+          PLAY_RELEASE_STATUS: ${{ inputs.play_release_status || 'completed' }}
+        run: bundle exec fastlane android promote_prod
+
+      - name: Clean up temporary secrets
+        if: always()
+        run: rm -f release/play-account.json
+
+  ios-testflight:
+    name: iOS -> TestFlight
+    if: github.event_name == 'push' || inputs.target == 'all' || inputs.target == 'ios-testflight'
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5.0.0
+
+      - name: Cache Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: ${{ runner.os }}-gradle-${{ hashFiles('**/*.gradle*') }}-${{ hashFiles('**/gradle/wrapper/gradle-wrapper.properties') }}-${{ hashFiles('**/build-logic/**/*.kt') }}
+          restore-keys: |
+            ${{ runner.os }}-gradle-
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
+
+      - name: Materialize secrets.properties for KMP build
+        env:
+          SECRETS_BASE64: ${{ secrets.SECRETS_BASE64 }}
+        run: |
+          printf '%s' "$SECRETS_BASE64" | base64 --decode > secrets.properties
+
+      - name: Build and upload Heirloom to TestFlight
+        env:
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY }}
+          MATCH_GIT_URL: ${{ secrets.MATCH_GIT_URL }}
+          MATCH_GIT_BRANCH: ${{ secrets.MATCH_GIT_BRANCH }}
+          MATCH_GIT_BASIC_AUTHORIZATION: ${{ secrets.MATCH_GIT_BASIC_AUTHORIZATION }}
+          MATCH_PASSWORD: ${{ secrets.MATCH_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          TESTFLIGHT_DISTRIBUTE_EXTERNAL: ${{ secrets.TESTFLIGHT_DISTRIBUTE_EXTERNAL }}
+          TESTFLIGHT_GROUPS: ${{ secrets.TESTFLIGHT_GROUPS }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+          RIJKSMUSEUM_VERSION_NAME: ${{ inputs.version_name }}
+          RIJKSMUSEUM_BUILD_NUMBER: ${{ inputs.build_number }}
+        run: bundle exec fastlane ios release_testflight
+
+      - name: Upload Fastlane build logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ios-fastlane-buildlog
+          retention-days: 7
+          path: build/fastlane-buildlog
+          if-no-files-found: ignore
+
+      - name: Clean up temporary secrets
+        if: always()
+        run: rm -f secrets.properties
+
+  ios-submit-prod:
+    name: iOS -> App Store Submission Prep
+    if: github.event_name == 'workflow_dispatch' && inputs.target == 'ios-submit-prod'
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5.0.0
+
+      - name: Set up Ruby
+        uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: '3.2'
+          bundler-cache: true
+
+      - name: Prepare App Store submission
+        env:
+          APP_STORE_CONNECT_API_KEY_KEY_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY_ID }}
+          APP_STORE_CONNECT_API_KEY_ISSUER_ID: ${{ secrets.APP_STORE_CONNECT_API_KEY_ISSUER_ID }}
+          APP_STORE_CONNECT_API_KEY_KEY: ${{ secrets.APP_STORE_CONNECT_API_KEY_KEY }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: bundle exec fastlane ios submit_prod

@@ -11,6 +11,9 @@ iosApp/Pods/*
 iosApp/iosApp.xcworkspace/*
 iosApp/iosApp.xcodeproj/*
 !iosApp/iosApp.xcodeproj/project.pbxproj
+!iosApp/iosApp.xcodeproj/xcshareddata/
+!iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/
+!iosApp/iosApp.xcodeproj/xcshareddata/xcschemes/*.xcscheme
 shared/shared.podspec
 androidApp/release
 
@@ -24,3 +27,16 @@ secrets.properties
 
 # keystore
 keystore
+
+# Fastlane & release credentials / artifacts
+release/*.json
+release_notes.txt
+build/ios/
+build/fastlane-buildlog/
+fastlane/report.xml
+fastlane/Preview.html
+fastlane/screenshots
+fastlane/test_output
+*.ipa
+*.dSYM.zip
+*.dSYM
